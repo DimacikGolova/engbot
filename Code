@@ -1,0 +1,936 @@
+import sqlite3
+import random
+from datetime import datetime
+from telegram import Update, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
+import asyncio
+import logging
+
+# Настройка логирования
+logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+BOT_TOKEN = "8004599466:AAEJnLwdfxGmXbAatTqKgYU-2ixBYM0cycw"
+DB_NAME = "english_learning.db"
+
+
+def init_db():
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    tables = [
+        '''CREATE TABLE IF NOT EXISTS users (
+            user_id INTEGER PRIMARY KEY, username TEXT, registration_date TEXT,
+            daily_words_count INTEGER DEFAULT 10, level TEXT DEFAULT 'A1', language TEXT DEFAULT 'english', total_points INTEGER DEFAULT 0)''',
+        '''CREATE TABLE IF NOT EXISTS words (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, english TEXT NOT NULL, russian TEXT NOT NULL,
+            transcription TEXT, example TEXT, category TEXT DEFAULT 'general', level TEXT DEFAULT 'A1', language TEXT DEFAULT 'english')''',
+        '''CREATE TABLE IF NOT EXISTS chinese_words (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, chinese TEXT NOT NULL, russian TEXT NOT NULL,
+            pinyin TEXT, example TEXT, category TEXT DEFAULT 'general', level TEXT DEFAULT 'A1', language TEXT DEFAULT 'chinese')''',
+        '''CREATE TABLE IF NOT EXISTS sentences (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, english TEXT NOT NULL, russian TEXT NOT NULL, level TEXT DEFAULT 'A1', language TEXT DEFAULT 'english')''',
+        '''CREATE TABLE IF NOT EXISTS chinese_sentences (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, chinese TEXT NOT NULL, russian TEXT NOT NULL, level TEXT DEFAULT 'A1', language TEXT DEFAULT 'chinese')''',
+        '''CREATE TABLE IF NOT EXISTS user_progress (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, word_id INTEGER,
+            correct_answers INTEGER DEFAULT 0, total_answers INTEGER DEFAULT 0,
+            last_reviewed TEXT, next_review TEXT, language TEXT DEFAULT 'english')''',
+        '''CREATE TABLE IF NOT EXISTS daily_words (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, word_id INTEGER,
+            date TEXT, level TEXT, completed BOOLEAN DEFAULT FALSE, language TEXT DEFAULT 'english')'''
+    ]
+
+    for table in tables:
+        cursor.execute(table)
+
+    words = [
+        ('hello', 'привет', 'həˈloʊ', 'Hello! How are you?', 'greetings', 'A1'),
+        ('goodbye', 'до свидания', 'ɡʊdˈbaɪ', 'Goodbye!', 'greetings', 'A1'),
+        ('thank you', 'спасибо', 'θæŋk juː', 'Thank you!', 'greetings', 'A1'),
+        ('water', 'вода', 'ˈwɔːtər', 'I need water.', 'food', 'A1'),
+        ('food', 'еда', 'fuːd', 'The food is good.', 'food', 'A1'),
+        ('weather', 'погода', 'ˈweðər', 'Nice weather.', 'nature', 'A2'),
+        ('travel', 'путешествовать', 'ˈtrævəl', 'I love to travel.', 'travel', 'A2'),
+        ('important', 'важный', 'ɪmˈpɔːrtənt', 'This is important.', 'basic', 'A2'),
+        ('opportunity', 'возможность', 'ˌɒpəˈtjuːnəti', 'Great opportunity.', 'abstract', 'B1'),
+        ('knowledge', 'знание', 'ˈnɒlɪdʒ', 'Knowledge is power.', 'education', 'B1'),
+        ('significant', 'значительный', 'sɪɡˈnɪfɪkənt', 'Significant achievement.', 'abstract', 'B2'),
+        ('appropriate', 'подходящий', 'əˈproʊpriət', 'Appropriate time.', 'abstract', 'B2'),
+        ('accommodate', 'приспосабливать', 'əˈkɒmədeɪt', 'We can accommodate.', 'formal', 'C1'),
+        ('benevolent', 'доброжелательный', 'bəˈnevələnt', 'Benevolent nature.', 'character', 'C1'),
+        ('aberration', 'отклонение', 'ˌæbəˈreɪʃən', 'This is aberration.', 'academic', 'C2'),
+        ('capricious', 'капризный', 'kəˈprɪʃəs', 'Capricious weather.', 'character', 'C2'),
+        ('book', 'книга', 'bʊk', 'I read a book.', 'objects', 'A1'),
+        ('house', 'дом', 'haʊs', 'This is my house.', 'objects', 'A1'),
+        ('computer', 'компьютер', 'kəmˈpjuːtər', 'I use computer.', 'technology', 'A1'),
+        ('friend', 'друг', 'frend', 'My friend is nice.', 'people', 'A1'),
+        ('family', 'семья', 'ˈfæməli', 'I love my family.', 'people', 'A1'),
+        ('city', 'город', 'ˈsɪti', 'I live in big city.', 'places', 'A2'),
+        ('country', 'страна', 'ˈkʌntri', 'My country is beautiful.', 'places', 'A2'),
+        ('problem', 'проблема', 'ˈprɒbləm', 'We have a problem.', 'abstract', 'A2'),
+        ('solution', 'решение', 'səˈluːʃən', 'I found solution.', 'abstract', 'A2'),
+        ('business', 'бизнес', 'ˈbɪznəs', 'He has own business.', 'work', 'B1'),
+        ('company', 'компания', 'ˈkʌmpəni', 'She works in company.', 'work', 'B1'),
+        ('research', 'исследование', 'rɪˈsɜːtʃ', 'Scientific research.', 'education', 'B1'),
+        ('system', 'система', 'ˈsɪstəm', 'Complex system.', 'abstract', 'B1'),
+        ('analysis', 'анализ', 'əˈnæləsɪs', 'Data analysis.', 'academic', 'B2'),
+        ('strategy', 'стратегия', 'ˈstrætədʒi', 'Business strategy.', 'business', 'B2'),
+        ('management', 'управление', 'ˈmænɪdžmənt', 'Project management.', 'business', 'B2'),
+        ('philosophy', 'философия', 'fɪˈlɒsəfi', 'Ancient philosophy.', 'academic', 'C1'),
+        ('psychological', 'психологический', 'ˌsaɪkəˈlɒdʒɪkəl', 'Psychological effect.', 'academic', 'C1'),
+        ('sophisticated', 'искушенный', 'səˈfɪstɪkeɪtɪd', 'Sophisticated taste.', 'character', 'C2'),
+        ('unprecedented', 'беспрецедентный', 'ʌnˈpresɪdentɪd', 'Unprecedented event.', 'abstract', 'C2'),
+        # Добавляем больше слов для каждого уровня
+        ('apple', 'яблоко', 'ˈæpəl', 'I eat an apple.', 'food', 'A1'),
+        ('cat', 'кот', 'kæt', 'The cat is sleeping.', 'animals', 'A1'),
+        ('dog', 'собака', 'dɒɡ', 'My dog is friendly.', 'animals', 'A1'),
+        ('sun', 'солнце', 'sʌn', 'The sun is shining.', 'nature', 'A1'),
+        ('moon', 'луна', 'muːn', 'The moon is bright.', 'nature', 'A1'),
+        ('student', 'студент', 'ˈstjuːdənt', 'He is a good student.', 'education', 'A2'),
+        ('teacher', 'учитель', 'ˈtiːtʃər', 'Our teacher is kind.', 'education', 'A2'),
+        ('hospital', 'больница', 'ˈhɒspɪtəl', 'She works in hospital.', 'places', 'A2'),
+        ('restaurant', 'ресторан', 'ˈrestrɒnt', 'We eat at restaurant.', 'places', 'A2'),
+        ('environment', 'окружающая среда', 'ɪnˈvaɪrənmənt', 'Protect the environment.', 'nature', 'B1'),
+        ('development', 'развитие', 'dɪˈveləpmənt', 'Economic development.', 'abstract', 'B1'),
+        ('government', 'правительство', 'ˈɡʌvənmənt', 'The government decided.', 'politics', 'B1'),
+        ('technology', 'технология', 'tekˈnɒlədʒi', 'Modern technology.', 'technology', 'B1'),
+        ('consequence', 'последствие', 'ˈkɒnsɪkwəns', 'Serious consequences.', 'abstract', 'B2'),
+        ('perspective', 'перспектива', 'pəˈspektɪv', 'Different perspective.', 'abstract', 'B2'),
+        ('contemporary', 'современный', 'kənˈtempərəri', 'Contemporary art.', 'culture', 'B2'),
+        ('infrastructure', 'инфраструктура', 'ˈɪnfrəstrʌktʃər', 'Urban infrastructure.', 'society', 'C1'),
+        ('sustainability', 'устойчивость', 'səˌsteɪnəˈbɪləti', 'Environmental sustainability.', 'ecology', 'C1'),
+        ('multidisciplinary', 'многодисциплинарный', 'ˌmʌltiˈdɪsəplɪnəri', 'Multidisciplinary approach.', 'academic',
+         'C2'),
+        ('unprecedented', 'беспрецедентный', 'ʌnˈpresɪdentɪd', 'Unprecedented situation.', 'abstract', 'C2')
+    ]
+
+    # Добавляем китайские слова
+    chinese_words = [
+        ('你好', 'привет', 'nǐ hǎo', '你好！你好吗？', 'greetings', 'A1'),
+        ('再见', 'до свидания', 'zài jiàn', '再见！', 'greetings', 'A1'),
+        ('谢谢', 'спасибо', 'xiè xie', '谢谢！', 'greetings', 'A1'),
+        ('水', 'вода', 'shuǐ', '我需要水。', 'food', 'A1'),
+        ('食物', 'еда', 'shí wù', '食物很好。', 'food', 'A1'),
+        ('天气', 'погода', 'tiān qì', '好天气。', 'nature', 'A2'),
+        ('旅行', 'путешествовать', 'lǚ xíng', '我喜欢旅行。', 'travel', 'A2'),
+        ('重要的', 'важный', 'zhòng yào de', '这是重要的。', 'basic', 'A2'),
+        ('机会', 'возможность', 'jī huì', '好机会。', 'abstract', 'B1'),
+        ('知识', 'знание', 'zhī shi', '知识就是力量。', 'education', 'B1'),
+        ('显著的', 'значительный', 'xiǎn zhù de', '显著成就。', 'abstract', 'B2'),
+        ('适当的', 'подходящий', 'shì dàng de', '适当的时间。', 'abstract', 'B2'),
+        ('容纳', 'приспосабливать', 'róng nà', '我们可以容纳。', 'formal', 'C1'),
+        ('仁慈的', 'доброжелательный', 'rén cí de', '仁慈的天性。', 'character', 'C1'),
+        ('异常现象', 'отклонение', 'yì cháng xiàng', '这是异常现象。', 'academic', 'C2'),
+        ('反复无常的', 'капризный', 'fǎn fù wú cháng de', '反复无常的天气。', 'character', 'C2'),
+        ('书', 'книга', 'shū', '我读一本书。', 'objects', 'A1'),
+        ('房子', 'дом', 'fáng zi', '这是我的房子。', 'objects', 'A1'),
+        ('电脑', 'компьютер', 'diàn nǎo', '我使用电脑。', 'technology', 'A1'),
+        ('朋友', 'друг', 'péng you', '我的朋友很好。', 'people', 'A1'),
+        ('家庭', 'семья', 'jiā tíng', '我爱我的家庭。', 'people', 'A1'),
+        ('城市', 'город', 'chéng shì', '我住在大城市。', 'places', 'A2'),
+        ('国家', 'страна', 'guó jiā', '我的国家很美。', 'places', 'A2'),
+        ('问题', 'проблема', 'wèn tí', '我们有个问题。', 'abstract', 'A2'),
+        ('解决方案', 'решение', 'jiě jué fāng àn', '我找到了解决方案。', 'abstract', 'A2'),
+        ('生意', 'бизнес', 'shēng yì', '他有自己的生意。', 'work', 'B1'),
+        ('公司', 'компания', 'gōng sī', '她在公司工作。', 'work', 'B1'),
+        ('研究', 'исследование', 'yán jiū', '科学研究。', 'education', 'B1'),
+        ('系统', 'система', 'xì tǒng', '复杂系统。', 'abstract', 'B1'),
+        ('分析', 'анализ', 'fēn xī', '数据分析。', 'academic', 'B2'),
+        ('策略', 'стратегия', 'cè lüè', '商业策略。', 'business', 'B2'),
+        ('管理', 'управление', 'guǎn lǐ', '项目管理。', 'business', 'B2'),
+        ('哲学', 'философия', 'zhé xué', '古代哲学。', 'academic', 'C1'),
+        ('心理的', 'психологический', 'xīn lǐ de', '心理效应。', 'academic', 'C1'),
+        ('复杂的', 'искушенный', 'fù zá de', '复杂的口味。', 'character', 'C2'),
+        ('史无前例的', 'беспрецедентный', 'shǐ wú qián lì de', '史无前例的事件。', 'abstract', 'C2'),
+        # Добавляем больше слов для каждого уровня
+        ('苹果', 'яблоко', 'píng guǒ', '我吃一个苹果。', 'food', 'A1'),
+        ('猫', 'кот', 'māo', '猫在睡觉。', 'animals', 'A1'),
+        ('狗', 'собака', 'gǒu', '我的狗很友好。', 'animals', 'A1'),
+        ('太阳', 'солнце', 'tài yáng', '太阳在发光。', 'nature', 'A1'),
+        ('月亮', 'луна', 'yuè liàng', '月亮很亮。', 'nature', 'A1'),
+        ('学生', 'студент', 'xué shēng', '他是个好学生。', 'education', 'A2'),
+        ('老师', 'учитель', 'lǎo shī', '我们的老师很善良。', 'education', 'A2'),
+        ('医院', 'больница', 'yī yuàn', '她在医院工作。', 'places', 'A2'),
+        ('餐厅', 'ресторан', 'cān tīng', '我们在餐厅吃饭。', 'places', 'A2'),
+        ('环境', 'окружающая среда', 'huán jìng', '保护环境。', 'nature', 'B1'),
+        ('发展', 'развитие', 'fā zhǎn', '经济发展。', 'abstract', 'B1'),
+        ('政府', 'правительство', 'zhèng fǔ', '政府决定。', 'politics', 'B1'),
+        ('技术', 'технология', 'jì shù', '现代技术。', 'technology', 'B1'),
+        ('后果', 'последствие', 'hòu guǒ', '严重后果。', 'abstract', 'B2'),
+        ('观点', 'перспектива', 'guān diǎn', '不同观点。', 'abstract', 'B2'),
+        ('当代的', 'современный', 'dāng dài de', '当代艺术。', 'culture', 'B2'),
+        ('基础设施', 'инфраструктура', 'jī chǔ shè shī', '城市基础设施。', 'society', 'C1'),
+        ('可持续性', 'устойчивость', 'kě chí xù xìng', '环境可持续性。', 'ecology', 'C1'),
+        ('多学科的', 'многодисциплинарный', 'duō xué kē de', '多学科方法。', 'academic', 'C2'),
+        ('史无前例的', 'беспрецедентный', 'shǐ wú qián lì de', '史无前例的情况。', 'abstract', 'C2')
+    ]
+
+    sentences = [
+        ("I like apples.", "Мне нравятся яблоки.", "A1"),
+        ("She is my friend.", "Она моя подруга.", "A1"),
+        ("We go to school.", "Мы ходим в школу.", "A1"),
+        ("He has a car.", "У него есть машина.", "A1"),
+        ("They play football.", "Они играют в футбол.", "A1"),
+        ("I usually drink coffee.", "Я обычно пью кофе.", "A2"),
+        ("She sometimes reads books.", "Она иногда читает книги.", "A2"),
+        ("We are going to travel.", "Мы собираемся путешествовать.", "A2"),
+        ("He was watching TV.", "Он смотрел телевизор.", "A2"),
+        ("They have been here before.", "Они были здесь раньше.", "A2"),
+        ("If I had more time, I would read.", "Если бы у меня было больше времени, я бы читал.", "B1"),
+        ("Despite the rain, went out.", "Несмотря на дождь, мы вышли.", "B1"),
+        ("She suggested that we meet tomorrow.", "Она предложила встретиться завтра.", "B1"),
+        ("The book was so interesting that I finished it.", "Книга была настолько интересной, что я закончил ее.",
+         "B1"),
+        ("He claimed to have seen the movie.", "Он утверждал, что видел фильм.", "B1"),
+        ("Had I known, I would have come.", "Знай я, я бы пришел.", "B2"),
+        ("Not only does she sing, but she also dances.", "Она не только поет, но и танцует.", "B2"),
+        ("The project, completed yesterday, was successful.", "Проект, завершенный вчера, был успешным.", "B2"),
+        ("Were I you, I would agree.", "Будь я тобой, я бы согласился.", "B2"),
+        ("It is essential that he be informed.", "Крайне важно, чтобы его проинформировали.", "B2"),
+        ("The decision having been made, we proceeded.", "Решение было принято, и мы продолжили.", "C1"),
+        ("Had the conditions been better, results would differ.", "Будь условия лучше, результаты были бы иными.",
+         "C1"),
+        ("Not until he explained did I understand.", "Только после того как он объяснил, я понял.", "C1"),
+        ("Such was the difficulty that few succeeded.", "Настолько сложной была задача, что немногие преуспели.", "C1"),
+        ("Were the investment larger, returns would be higher.", "Будь инвестиции больше, доходы были бы выше.", "C1"),
+        ("So complex was the theory that it baffled experts.",
+         "Настолько сложной была теория, что она озадачила экспертов.", "C1"),
+        ("Had negotiations continued, agreement might have been reached.",
+         "Продолжись переговоры, соглашение могло бы быть достигнуто.", "C2"),
+        ("Not only did the discovery challenge paradigms, but it also redefined the field.",
+         "Открытие не только бросило вызов парадигмам, но и переопределило область.", "C2"),
+        ("So overwhelming was the evidence that doubt was impossible.",
+         "Настолько overwhelming были доказательства, что сомнения были невозможны.", "C2"),
+        ("Were the implications fully grasped, it would transform our understanding.",
+         "Будь последствия полностью поняты, это изменило бы наше понимание.", "C2")
+    ]
+
+    # Добавляем китайские предложения
+    chinese_sentences = [
+        ("我喜欢苹果。", "Мне нравятся яблоки.", "A1"),
+        ("她是我的朋友。", "Она моя подруга.", "A1"),
+        ("我们去学校。", "Мы ходим в школу.", "A1"),
+        ("他有一辆车。", "У него есть машина.", "A1"),
+        ("他们踢足球。", "Они играют в футбол.", "A1"),
+        ("我通常喝咖啡。", "Я обычно пью кофе.", "A2"),
+        ("她有时读书。", "Она иногда читает книги.", "A2"),
+        ("我们要去旅行。", "Мы собираемся путешествовать.", "A2"),
+        ("他正在看电视。", "Он смотрел телевизор.", "A2"),
+        ("他们以前来过这里。", "Они были здесь раньше.", "A2"),
+        ("如果我有更多时间，我会读书。", "Если бы у меня было больше времени, я бы читал.", "B1"),
+        ("尽管下雨，我们还是出去了。", "Несмотря на дождь, мы вышли.", "B1"),
+        ("她建议我们明天见面。", "Она предложила встретиться завтра.", "B1"),
+        ("这本书如此有趣以至于我读完了它。", "Книга была настолько интересной, что я закончил ее.", "B1"),
+        ("他声称看过这部电影。", "Он утверждал, что видел фильм.", "B1"),
+        ("要是我知道，我就来了。", "Знай я, я бы пришел.", "B2"),
+        ("她不仅唱歌，还跳舞。", "Она не только поет, но и танцует.", "B2"),
+        ("昨天完成的项目是成功的。", "Проект, завершенный вчера, был успешным.", "B2"),
+        ("要是我是你，我就会同意。", "Будь я тобой, я бы согласился.", "B2"),
+        ("必须通知他。", "Крайне важно, чтобы его проинформировали.", "B2"),
+        ("决定做出后，我们继续进行。", "Решение было принято, и мы продолжили.", "C1"),
+        ("要是条件更好，结果会不同。", "Будь условия лучше, результаты были бы иными.", "C1"),
+        ("直到他解释我才明白。", "Только после того как он объяснил, я понял.", "C1"),
+        ("困难如此之大以至于很少有人成功。", "Настолько сложной была задача, что немногие преуспели.", "C1"),
+        ("如果投资更大，回报会更高。", "Будь инвестиции больше, доходы были бы выше.", "C1"),
+        ("理论如此复杂以至于专家们都困惑了。", "Настолько сложной была теория, что она озадачила экспертов.", "C2"),
+        ("如果谈判继续下去，协议可能已经达成。", "Продолжись переговоры, соглашение могло бы быть достигнуто.", "C2"),
+        ("发现不仅挑战了范式，还重新定义了领域。",
+         "Открытие не только бросило вызов парадигмам, но и переопределило область.", "C2"),
+        ("证据如此压倒性以至于怀疑是不可能的。",
+         "Настолько overwhelming были доказательства, что сомнения были невозможны.", "C2"),
+        ("如果充分理解其含义，这将改变我们的理解。", "Будь последствия полностью поняты, это изменило бы наше понимание.",
+         "C2")
+    ]
+
+    for word in words:
+        cursor.execute(
+            'INSERT OR IGNORE INTO words (english, russian, transcription, example, category, level, language) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            word + ('english',))
+
+    for word in chinese_words:
+        cursor.execute(
+            'INSERT OR IGNORE INTO chinese_words (chinese, russian, pinyin, example, category, level, language) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            word + ('chinese',))
+
+    for sentence in sentences:
+        cursor.execute('INSERT OR IGNORE INTO sentences (english, russian, level, language) VALUES (?, ?, ?, ?)',
+                       sentence + ('english',))
+
+    for sentence in chinese_sentences:
+        cursor.execute(
+            'INSERT OR IGNORE INTO chinese_sentences (chinese, russian, level, language) VALUES (?, ?, ?, ?)',
+            sentence + ('chinese',))
+
+    conn.commit()
+    conn.close()
+
+
+def get_user_level(user_id, context=None):
+    # Если есть контекст и данные пользователя, пробуем получить уровень оттуда
+    if context and hasattr(context, 'user_data') and context.user_data and 'current_level' in context.user_data:
+        return context.user_data['current_level']
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute('SELECT level FROM users WHERE user_id = ?', (user_id,))
+    result = cursor.fetchone()
+    conn.close()
+    return result[0] if result else 'A1'
+
+
+def get_user_language(user_id, context=None):
+    # Если есть контекст и данные пользователя, пробуем получить язык оттуда
+    if context and hasattr(context, 'user_data') and context.user_data and 'current_language' in context.user_data:
+        return context.user_data['current_language']
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute('SELECT language FROM users WHERE user_id = ?', (user_id,))
+    result = cursor.fetchone()
+    conn.close()
+    return result[0] if result else 'english'
+
+
+def update_level(user_id, context=None):
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute('SELECT COUNT(DISTINCT word_id) FROM user_progress WHERE user_id = ? AND correct_answers >= 3',
+                       (user_id,))
+        learned = cursor.fetchone()[0]
+
+        cursor.execute('SELECT total_points FROM users WHERE user_id = ?', (user_id,))
+        points_result = cursor.fetchone()
+        points = points_result[0] if points_result else 0
+
+        if points >= 1000 or learned >= 50:
+            new_level = 'C2'
+        elif points >= 700 or learned >= 40:
+            new_level = 'C1'
+        elif points >= 500 or learned >= 30:
+            new_level = 'B2'
+        elif points >= 300 or learned >= 20:
+            new_level = 'B1'
+        elif points >= 150 or learned >= 10:
+            new_level = 'A2'
+        else:
+            new_level = 'A1'
+
+        cursor.execute('UPDATE users SET level = ? WHERE user_id = ?', (new_level, user_id))
+        conn.commit()
+
+        # Обновим уровень в сессии пользователя для моментального эффекта
+        if context and hasattr(context, 'user_data') and context.user_data:
+            context.user_data['current_level'] = new_level
+
+        return new_level
+    finally:
+        conn.close()
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute('INSERT OR IGNORE INTO users (user_id, username, registration_date) VALUES (?, ?, ?)',
+                   (user.id, user.username, datetime.now().isoformat()))
+    conn.commit()
+    conn.close()
+
+    keyboard = [['Словарные карточки', 'Мини-тест'], ['Тест с предложениями', 'Сегодняшние слова'],
+                ['Мой прогресс', 'Изменить уровень', 'Изменить язык']]
+    await update.message.reply_text(f"Привет, {user.first_name}!\nВыбери действие:",
+                                    reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True))
+
+
+async def flashcards(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    language = get_user_language(user_id, context)
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    if language == 'english':
+        cursor.execute('''
+            SELECT w.* FROM words w LEFT JOIN user_progress up ON w.id = up.word_id AND up.user_id = ?
+            WHERE up.word_id IS NULL OR up.correct_answers < 5 ORDER BY RANDOM() LIMIT 10
+        ''', (user_id,))
+    else:  # chinese
+        cursor.execute('''
+            SELECT cw.* FROM chinese_words cw LEFT JOIN user_progress up ON cw.id = up.word_id AND up.user_id = ?
+            WHERE up.word_id IS NULL OR up.correct_answers < 5 ORDER BY RANDOM() LIMIT 10
+        ''', (user_id,))
+
+    words = cursor.fetchall()
+    conn.close()
+
+    if not words:
+        await update.message.reply_text("Поздравляем! Вы изучили все слова!")
+        return
+
+    context.user_data['cards'] = words
+    context.user_data['index'] = 0
+    await show_card(update, context)
+
+
+async def show_card(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    words = context.user_data.get('cards', [])
+    idx = context.user_data.get('index', 0)
+
+    if idx >= len(words):
+        await update.message.reply_text("Вы просмотрели все карточки!")
+        return
+
+    word = words[idx]
+    keyboard = [[InlineKeyboardButton("Показать перевод", callback_data=f"show_{idx}")],
+                [InlineKeyboardButton("Следующее слово", callback_data="next")]]
+
+    language = get_user_language(update.effective_user.id, context)
+
+    if language == 'english':
+        await update.message.reply_text(
+            f"Слово {idx + 1}/{len(words)}\nУровень: {word[6]}\n\nАнглийское: {word[1]}\nТранскрипция: {word[3]}",
+            reply_markup=InlineKeyboardMarkup(keyboard))
+    else:  # chinese
+        await update.message.reply_text(
+            f"Слово {idx + 1}/{len(words)}\nУровень: {word[6]}\n\nКитайское: {word[1]}\nПиньинь: {word[3]}",
+            reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def card_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    if query.data.startswith('show_'):
+        idx = int(query.data.split('_')[1])
+        word = context.user_data['cards'][idx]
+
+        language = get_user_language(query.from_user.id, context)
+
+        if language == 'english':
+            await query.edit_message_text(
+                f"Перевод:\n\nАнглийское: {word[1]}\nТранскрипция: {word[3]}\nРусское: {word[2]}\nПример: {word[4]}\nУровень: {word[6]}")
+        else:  # chinese
+            await query.edit_message_text(
+                f"Перевод:\n\nКитайское: {word[1]}\nПиньинь: {word[3]}\nРусское: {word[2]}\nПример: {word[4]}\nУровень: {word[6]}")
+    elif query.data == 'next':
+        context.user_data['index'] += 1
+        await show_card(query, context)
+
+
+async def quiz(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    language = get_user_language(user_id, context)
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    if language == 'english':
+        cursor.execute('''
+            SELECT w.* FROM words w LEFT JOIN user_progress up ON w.id = up.word_id AND up.user_id = ?
+            WHERE up.word_id IS NULL OR up.correct_answers < 5 ORDER BY RANDOM() LIMIT 8
+        ''', (user_id,))
+        all_words = cursor.fetchall()
+    else:  # chinese
+        cursor.execute('''
+            SELECT cw.* FROM chinese_words cw LEFT JOIN user_progress up ON cw.id = up.word_id AND up.user_id = ?
+            WHERE up.word_id IS NULL OR up.correct_answers < 5 ORDER BY RANDOM() LIMIT 8
+        ''', (user_id,))
+        all_words = cursor.fetchall()
+    conn.close()
+
+    if len(all_words) < 4:
+        await update.message.reply_text("Недостаточно слов для теста!")
+        return
+
+    quiz_words = random.sample(all_words, 4)
+    correct_word = random.choice(quiz_words)
+
+    if language == 'english':
+        q_type = random.choice(['en_to_ru', 'ru_to_en'])
+        question = f"Переведите слово: {correct_word[1]}" if q_type == 'en_to_ru' else f"Переведите слово: {correct_word[2]}"
+        correct = correct_word[2] if q_type == 'en_to_ru' else correct_word[1]
+    else:  # chinese
+        q_type = random.choice(['ch_to_ru', 'ru_to_ch'])
+        question = f"Переведите слово: {correct_word[1]}" if q_type == 'ch_to_ru' else f"Переведите слово: {correct_word[2]}"
+        correct = correct_word[2] if q_type == 'ch_to_ru' else correct_word[1]
+
+    answers = [correct]
+    used_answers = {correct}
+
+    for w in quiz_words:
+        if w != correct_word:
+            if language == 'english':
+                answer_candidate = w[2] if q_type == 'en_to_ru' else w[1]
+            else:  # chinese
+                answer_candidate = w[2] if q_type == 'ch_to_ru' else w[1]
+            if answer_candidate not in used_answers:
+                answers.append(answer_candidate)
+                used_answers.add(answer_candidate)
+
+    while len(answers) < 4 and len(all_words) > len(quiz_words):
+        remaining_words = [w for w in all_words if w not in quiz_words]
+        if not remaining_words:
+            break
+        extra_word = random.choice(remaining_words)
+        if language == 'english':
+            answer_candidate = extra_word[2] if q_type == 'en_to_ru' else extra_word[1]
+        else:  # chinese
+            answer_candidate = extra_word[2] if q_type == 'ch_to_ru' else extra_word[1]
+        if answer_candidate not in used_answers:
+            answers.append(answer_candidate)
+            used_answers.add(answer_candidate)
+            quiz_words.append(extra_word)
+
+    while len(answers) < 4:
+        fake_answer = f"вариант {len(answers)}"
+        if fake_answer not in used_answers:
+            answers.append(fake_answer)
+            used_answers.add(fake_answer)
+
+    random.shuffle(answers)
+    correct_idx = answers.index(correct)
+
+    context.user_data['quiz'] = {'correct': correct_idx, 'word_id': correct_word[0], 'type': q_type,
+                                 'level': correct_word[6], 'language': language}
+
+    keyboard = [[InlineKeyboardButton(ans, callback_data=f"ans_{i}")] for i, ans in enumerate(answers)]
+    await update.message.reply_text(f"Мини-тест (Уровень: {correct_word[6]})\n\n{question}",
+                                    reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def sentence_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    level = get_user_level(user_id, context)
+    language = get_user_language(user_id, context)
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    if language == 'english':
+        cursor.execute('SELECT * FROM sentences WHERE level = ? ORDER BY RANDOM() LIMIT 8', (level,))
+        all_sentences = cursor.fetchall()
+    else:  # chinese
+        cursor.execute('SELECT * FROM chinese_sentences WHERE level = ? ORDER BY RANDOM() LIMIT 8', (level,))
+        all_sentences = cursor.fetchall()
+    conn.close()
+
+    if len(all_sentences) < 4:
+        await update.message.reply_text("Недостаточно предложений!")
+        return
+
+    sentence_set = random.sample(all_sentences, 4)
+    correct_sentence = random.choice(sentence_set)
+
+    if language == 'english':
+        q_type = random.choice(['en_to_ru', 'ru_to_en'])
+        question = f"Переведите:\n\n{correct_sentence[1]}" if q_type == 'en_to_ru' else f"Переведите:\n\n{correct_sentence[2]}"
+        correct = correct_sentence[2] if q_type == 'en_to_ru' else correct_sentence[1]
+    else:  # chinese
+        q_type = random.choice(['ch_to_ru', 'ru_to_ch'])
+        question = f"Переведите:\n\n{correct_sentence[1]}" if q_type == 'ch_to_ru' else f"Переведите:\n\n{correct_sentence[2]}"
+        correct = correct_sentence[2] if q_type == 'ch_to_ru' else correct_sentence[1]
+
+    answers = [correct]
+    used_answers = {correct}
+
+    for s in sentence_set:
+        if s != correct_sentence:
+            if language == 'english':
+                answer_candidate = s[2] if q_type == 'en_to_ru' else s[1]
+            else:  # chinese
+                answer_candidate = s[2] if q_type == 'ch_to_ru' else s[1]
+            if answer_candidate not in used_answers:
+                answers.append(answer_candidate)
+                used_answers.add(answer_candidate)
+
+    while len(answers) < 4 and len(all_sentences) > len(sentence_set):
+        remaining_sentences = [s for s in all_sentences if s not in sentence_set]
+        if not remaining_sentences:
+            break
+        extra_sentence = random.choice(remaining_sentences)
+        if language == 'english':
+            answer_candidate = extra_sentence[2] if q_type == 'en_to_ru' else extra_sentence[1]
+        else:  # chinese
+            answer_candidate = extra_sentence[2] if q_type == 'ch_to_ru' else extra_sentence[1]
+        if answer_candidate not in used_answers:
+            answers.append(answer_candidate)
+            used_answers.add(answer_candidate)
+            sentence_set.append(extra_sentence)
+
+    while len(answers) < 4:
+        fake_answer = f"перевод {len(answers)}"
+        if fake_answer not in used_answers:
+            answers.append(fake_answer)
+            used_answers.add(fake_answer)
+
+    random.shuffle(answers)
+    correct_idx = answers.index(correct)
+
+    context.user_data['sent_quiz'] = {'correct': correct_idx, 'sent_id': correct_sentence[0], 'type': q_type,
+                                      'level': correct_sentence[3], 'language': language}
+
+    keyboard = [[InlineKeyboardButton(ans, callback_data=f"sent_{i}")] for i, ans in enumerate(answers)]
+    await update.message.reply_text(f"Тест с предложениями (Уровень: {correct_sentence[3]})\n\n{question}",
+                                    reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def answer_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    if query.data.startswith('ans_'):
+        idx = int(query.data.split('_')[1])
+        quiz_data = context.user_data.get('quiz', {})
+        correct_idx = quiz_data.get('correct')
+        word_id = quiz_data.get('word_id')
+        user_id = query.from_user.id
+        language = quiz_data.get('language', 'english')
+
+        conn = sqlite3.connect(DB_NAME)
+        cursor = conn.cursor()
+
+        try:
+            if language == 'english':
+                cursor.execute('SELECT * FROM words WHERE id = ?', (word_id,))
+            else:  # chinese
+                cursor.execute('SELECT * FROM chinese_words WHERE id = ?', (word_id,))
+            word = cursor.fetchone()
+
+            if idx == correct_idx:
+                points = {'A1': 10, 'A2': 12, 'B1': 15, 'B2': 18, 'C1': 20, 'C2': 25}.get(quiz_data.get('level'), 10)
+
+                cursor.execute(
+                    'SELECT correct_answers, total_answers FROM user_progress WHERE user_id = ? AND word_id = ? AND language = ?',
+                    (user_id, word_id, language))
+                progress = cursor.fetchone()
+
+                if progress:
+                    current_correct, current_total = progress
+                    new_correct = current_correct + 1
+                    new_total = current_total + 1
+                else:
+                    new_correct = 1
+                    new_total = 1
+
+                cursor.execute('''
+                    INSERT OR REPLACE INTO user_progress
+                    (user_id, word_id, correct_answers, total_answers, last_reviewed, language)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ''', (user_id, word_id, new_correct, new_total, datetime.now().isoformat(), language))
+
+                cursor.execute('UPDATE users SET total_points = total_points + ? WHERE user_id = ?', (points, user_id))
+                conn.commit()
+
+                new_level = update_level(user_id, context)
+                msg = f"✅ Правильно! +{points} очков"
+                if new_level:
+                    msg += f"\n🎉 Новый уровень: {new_level}"
+            else:
+                if language == 'english':
+                    correct = word[2] if quiz_data.get('type') == 'en_to_ru' else word[1]
+                else:  # chinese
+                    correct = word[2] if quiz_data.get('type') == 'ch_to_ru' else word[1]
+
+                cursor.execute(
+                    'SELECT correct_answers, total_answers FROM user_progress WHERE user_id = ? AND word_id = ? AND language = ?',
+                    (user_id, word_id, language))
+                progress = cursor.fetchone()
+
+                if progress:
+                    current_correct, current_total = progress
+                    new_correct = current_correct
+                    new_total = current_total + 1
+                else:
+                    new_correct = 0
+                    new_total = 1
+
+                cursor.execute('''
+                    INSERT OR REPLACE INTO user_progress 
+                    (user_id, word_id, correct_answers, total_answers, last_reviewed, language)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ''', (user_id, word_id, new_correct, new_total, datetime.now().isoformat(), language))
+
+                conn.commit()
+                msg = f"❌ Неправильно!\nПравильно: {correct}"
+        finally:
+            conn.close()
+
+        await query.edit_message_text(msg)
+
+    elif query.data.startswith('sent_'):
+        idx = int(query.data.split('_')[1])
+        quiz_data = context.user_data.get('sent_quiz', {})
+        correct_idx = quiz_data.get('correct')
+        user_id = query.from_user.id
+        language = quiz_data.get('language', 'english')
+
+        conn = sqlite3.connect(DB_NAME)
+        cursor = conn.cursor()
+
+        try:
+            if language == 'english':
+                cursor.execute('SELECT * FROM sentences WHERE id = ?', (quiz_data.get('sent_id'),))
+            else:  # chinese
+                cursor.execute('SELECT * FROM chinese_sentences WHERE id = ?', (quiz_data.get('sent_id'),))
+            sent = cursor.fetchone()
+
+            if idx == correct_idx:
+                points = {'A1': 15, 'A2': 18, 'B1': 20, 'B2': 25, 'C1': 30, 'C2': 35}.get(quiz_data.get('level'), 15)
+                cursor.execute('UPDATE users SET total_points = total_points + ? WHERE user_id = ?', (points, user_id))
+                conn.commit()
+
+                new_level = update_level(user_id, context)
+                msg = f"✅ Правильно! +{points} очков"
+                if new_level:
+                    msg += f"\n🎉 Новый уровень: {new_level}"
+            else:
+                if language == 'english':
+                    correct = sent[2] if quiz_data.get('type') == 'en_to_ru' else sent[1]
+                else:  # chinese
+                    correct = sent[2] if quiz_data.get('type') == 'ch_to_ru' else sent[1]
+                msg = f"❌ Неправильно!\nПравильно: {correct}"
+        finally:
+            conn.close()
+
+        await query.edit_message_text(msg)
+
+
+async def daily_words(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    today = datetime.now().date().isoformat()
+    user_level = get_user_level(user_id, context)
+    user_language = get_user_language(user_id, context)
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    try:
+        # Удаляем старые записи для этого пользователя и даты (независимо от уровня), чтобы избежать бага с рандомным уровнем
+        cursor.execute('DELETE FROM daily_words WHERE user_id = ? AND date = ? AND language = ?',
+                       (user_id, today, user_language))
+
+        # Выбираем 10 случайных слов из текущего уровня пользователя на нужном языке
+        if user_language == 'english':
+            cursor.execute('''
+                SELECT * FROM words
+                WHERE level = ?
+                ORDER BY RANDOM() LIMIT 10
+            ''', (user_level,))
+        else:  # chinese
+            cursor.execute('''
+                SELECT * FROM chinese_words
+                WHERE level = ?
+                ORDER BY RANDOM() LIMIT 10
+            ''', (user_level,))
+
+        words = cursor.fetchall()
+
+        if not words:
+            await update.message.reply_text(
+                f"Не найдено слов для вашего уровня ({user_level}) и языка ({user_language})!")
+            return
+
+        # Добавляем выбранные слова в таблицу daily_words с указанием уровня и языка
+        for word in words:
+            cursor.execute('INSERT INTO daily_words (user_id, word_id, date, level, language) VALUES (?, ?, ?, ?, ?)',
+                           (user_id, word[0], today, user_level, user_language))
+        conn.commit()
+
+        # Формируем сообщение со словами
+        if user_language == 'english':
+            text = f"📚 Слова на сегодня (Уровень: {user_level}, Язык: Английский):\n\n"
+            for i, word in enumerate(words, 1):
+                text += f"{i}. **{word[1]}** - {word[2]}\n"
+                text += f"   📝 Транскрипция: {word[3]}\n"
+                text += f"   💬 Пример: {word[4]}\n\n"
+        else:  # chinese
+            text = f"📚 Слова на сегодня (Уровень: {user_level}, Язык: Китайский):\n\n"
+            for i, word in enumerate(words, 1):
+                text += f"{i}. **{word[1]}** - {word[2]}\n"
+                text += f"   📝 Пиньинь: {word[3]}\n"
+                text += f"   💬 Пример: {word[4]}\n\n"
+
+        await update.message.reply_text(
+            text,
+            parse_mode='Markdown',
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Изучил", callback_data="done")]])
+        )
+    finally:
+        conn.close()
+
+
+async def complete_daily(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+    today = datetime.now().date().isoformat()
+    user_language = get_user_language(user_id, context)
+    user_level = get_user_level(user_id, context)
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            'UPDATE daily_words SET completed = TRUE WHERE user_id = ? AND date = ? AND language = ? AND level = ?',
+            (user_id, today, user_language, user_level))
+        cursor.execute('UPDATE users SET total_points = total_points + 25 WHERE user_id = ?', (user_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    await query.edit_message_text("🎉 Отлично! +25 очков")
+
+
+async def progress(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    user_language = get_user_language(user_id, context)
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute('SELECT level, total_points, language FROM users WHERE user_id = ?', (user_id,))
+        user_data = cursor.fetchone()
+        level, points, language = user_data if user_data else ('A1', 0, 'english')
+
+        # Получаем уровень из базы данных, так как он может отличаться от кэшированного
+        actual_level = get_user_level(user_id)
+        actual_language = get_user_language(user_id)
+
+        if actual_language == 'english':
+            cursor.execute('SELECT COUNT(*) FROM words')
+            total_words = cursor.fetchone()[0]
+        else:  # chinese
+            cursor.execute('SELECT COUNT(*) FROM chinese_words')
+            total_words = cursor.fetchone()[0]
+
+        cursor.execute('SELECT COUNT(*) FROM user_progress WHERE user_id = ? AND language = ?',
+                       (user_id, actual_language))
+        total_progress = cursor.fetchone()[0]
+
+        cursor.execute('''
+            SELECT COUNT(DISTINCT word_id)
+            FROM user_progress
+            WHERE user_id = ? AND correct_answers >= 3 AND language = ?
+        ''', (user_id, actual_language))
+        learned_result = cursor.fetchone()
+        learned = learned_result[0] if learned_result else 0
+
+        debug_info = f"\n\n(Отладка: всего записей в прогрессе: {total_progress})"
+
+        lang_name = "Английский" if actual_language == 'english' else "Китайский"
+
+        text = f"""📊 Ваш прогресс:
+
+🎯 Текущий уровень: {actual_level}
+🌐 Язык: {lang_name}
+⭐ Всего очков: {points}
+📚 Выучено слов: {learned}/{total_words}{debug_info if total_progress == 0 else ''}"""
+
+        await update.message.reply_text(text)
+    finally:
+        conn.close()
+
+
+async def change_level(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [
+        [InlineKeyboardButton("A1", callback_data="lvl_A1"), InlineKeyboardButton("A2", callback_data="lvl_A2")],
+        [InlineKeyboardButton("B1", callback_data="lvl_B1"), InlineKeyboardButton("B2", callback_data="lvl_B2")],
+        [InlineKeyboardButton("C1", callback_data="lvl_C1"), InlineKeyboardButton("C2", callback_data="lvl_C2")]
+    ]
+    await update.message.reply_text("Выбери уровень:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def change_language(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [
+        [InlineKeyboardButton("Английский", callback_data="lang_english"),
+         InlineKeyboardButton("Китайский", callback_data="lang_chinese")]
+    ]
+    await update.message.reply_text("Выберите язык:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def level_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    level = query.data.split('_')[1]
+    user_id = query.from_user.id
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    try:
+        cursor.execute('UPDATE users SET level = ? WHERE user_id = ?', (level, user_id))
+        conn.commit()
+        # Также обновим уровень в сессии пользователя для моментального эффекта
+        if context and hasattr(context, 'user_data') and context.user_data:
+            context.user_data['current_level'] = level
+    finally:
+        conn.close()
+
+    await query.edit_message_text(
+        f"🎉 Уровень изменен на {level}! Теперь при нажатии кнопки 'Сегодняшние слова' вы будете получать слова для уровня {level}.")
+
+
+async def language_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    language = query.data.split('_')[1]
+    user_id = query.from_user.id
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    try:
+        cursor.execute('UPDATE users SET language = ? WHERE user_id = ?', (language, user_id))
+        conn.commit()
+        # Также обновим язык в сессии пользователя для моментального эффекта
+        if context and hasattr(context, 'user_data') and context.user_data:
+            context.user_data['current_language'] = language
+    finally:
+        conn.close()
+
+    lang_name = "Английский" if language == 'english' else "Китайский"
+    await query.edit_message_text(
+        f"🎉 Язык изменен на {lang_name}! Теперь все функции будут работать с {lang_name.lower()}м языком.")
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    handlers = {
+        'Словарные карточки': flashcards,
+        'Мини-тест': quiz,
+        'Тест с предложениями': sentence_quiz,
+        'Сегодняшние слова': daily_words,
+        'Мой прогресс': progress,
+        'Изменить уровень': change_level,
+        'Изменить язык': change_language
+    }
+
+    if text in handlers:
+        await handlers[text](update, context)
+    else:
+        await update.message.reply_text("Используй кнопки меню")
+
+
+def main():
+    init_db()
+    application = Application.builder().token(BOT_TOKEN).build()
+
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CallbackQueryHandler(card_handler, pattern="^(show_|next)"))
+    application.add_handler(CallbackQueryHandler(answer_handler, pattern="^(ans_|sent_)"))
+    application.add_handler(CallbackQueryHandler(complete_daily, pattern="^done$"))
+    application.add_handler(CallbackQueryHandler(level_handler, pattern="^lvl_"))
+    application.add_handler(CallbackQueryHandler(language_handler, pattern="^lang_"))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+
+    print("Бот запущен")
+    application.run_polling()
+
+
+if __name__ == "__main__":
+    main()
